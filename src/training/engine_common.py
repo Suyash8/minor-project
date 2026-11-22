@@ -209,9 +209,10 @@ def save_training_checkpoint(path: Path, **payload: Any) -> None:
     """Atomic checkpoint write (tmp + os.replace; W4.8)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    schema_file = path.parent / "class_schema.json"
-    if schema_file.exists():
-        payload["class_schema"] = json.loads(schema_file.read_text())
+    from src.data.class_space import read_schema_file
+    schema = read_schema_file(path.parent)
+    if schema is not None:
+        payload["class_schema"] = schema
     tmp = path.with_name(path.name + ".tmp")
     torch.save(payload, tmp)
     os.replace(tmp, path)

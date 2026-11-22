@@ -779,21 +779,22 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         if "train" in steps:
             for ds in datasets:
+                ds_schema = None
                 for m in models:
                     job = state.job(ds, m)
                     if args.auto_resume and job["status"] == "done":
                         from src.data.class_space import prepare_class_view, save_schema
-                        handle = handles.get(ds)
-                        if handle is not None and not handle.wait():
-                            raise RuntimeError("Cannot verify completed job against incomplete staging")
-                        root = handle.dst_root if handle is not None else args.data_dir
-                        _, current_schema = prepare_class_view(ds, common.resolve_data_root(root))
-                        save_schema(job.get("run_dir") or _resolve_run_dir(args, ds, m),
-                                    current_schema, resume=True)
+                        if ds_schema is None:
+                            handle = handles.get(ds)
+                            if handle is not None and not handle.wait():
+                                raise RuntimeError("Cannot verify completed job against incomplete staging")
+                            root = handle.dst_root if handle is not None else args.data_dir
+                            _, ds_schema = prepare_class_view(ds, common.resolve_data_root(root))
+                        run_dir = job.get("run_dir") or _resolve_run_dir(args, ds, m)
+                        save_schema(run_dir, ds_schema, resume=True)
                         # Target-epoch-aware resume: if user requests more epochs than
                         # previously trained (e.g. tuned default 60/80 vs early 20-epoch run),
                         # resume and continue rather than skipping.
-                        run_dir = job.get("run_dir") or _resolve_run_dir(args, ds, m)
                         manifest_path = Path(run_dir) / "run_manifest.json"
                         already_trained = 0
                         if manifest_path.exists():

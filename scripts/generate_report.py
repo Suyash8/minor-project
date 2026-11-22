@@ -96,11 +96,11 @@ def _predict_samples(rec: dict, data_root: str, n: int, device: str,
         raise FileNotFoundError(f"No {rec['eval_on']} {rec['split']} images under {data_root}")
     class_names = list(raw.class_names)
     nc = len(class_names)
-    from src.data.class_space import schema_for_weights
-    schema = schema_for_weights(weights)
-    head_nc = len(schema["class_names"]) if schema else nc
-    head_map = ([class_names.index(name) if name in class_names else -1
-                 for name in schema["class_names"]] if schema else list(range(nc)))
+    from src.data.class_space import (
+        remap_class_id,
+        remap_decoded_predictions,
+        resolve_head_mapping,
+    )
     idxs = np.linspace(0, len(raw) - 1, num=min(n, len(raw)), dtype=int)
     imgsz = int(rec["imgsz"] or 1280)
     samples = []
@@ -108,10 +108,9 @@ def _predict_samples(rec: dict, data_root: str, n: int, device: str,
     if rec["family"] == "yolo":
         from ultralytics import YOLO
         model = YOLO(weights)
-        if schema is None:
-            names = model.names
-            head_map = [class_names.index(names[i]) if names[i] in class_names else -1
-                        for i in range(len(names))]
+        head_map = resolve_head_mapping(
+            weights, class_names, yolo_names=getattr(model, "names", None)
+        )
         dev = "cpu" if device == "cpu" else (0 if device in ("auto", "cuda")
                                              else device)
         for i in idxs:
@@ -125,8 +124,10 @@ def _predict_samples(rec: dict, data_root: str, n: int, device: str,
                 cls = res.obb.cls.cpu().numpy().astype(int)
                 cf = res.obb.conf.cpu().numpy()
                 suite = [ultralytics_xywhr_to_suite(*map(float, r)) for r in xywhr]
-                pred = [(head_map[int(c)], float(p), b) for c, p, b in zip(cls, cf, suite)
-                        if head_map[int(c)] >= 0]
+                for c, p, b in zip(cls, cf, suite):
+                    ec = remap_class_id(int(c), head_map)
+                    if ec >= 0:
+                        pred.append((ec, float(p), b))
             samples.append(dict(image=img, pred=pred,
                                 gt=_gt_items(raw, int(i), w, h, nc),
                                 name=f"#{int(i)}"))
@@ -140,6 +141,8 @@ def _predict_samples(rec: dict, data_root: str, n: int, device: str,
     from src.training.train_dense import _normalize_on_gpu, forward_dense_network
     from src.training.train_detr import extract_detr_predictions
 
+    head_map = resolve_head_mapping(weights, class_names)
+    head_nc = head_map.head_num_classes
     dev = torch.device("cuda" if device in ("auto", "cuda")
                        and torch.cuda.is_available() else "cpu")
     det = get_model(rec["model"], device=str(dev), num_classes=head_nc)
@@ -161,12 +164,8 @@ def _predict_samples(rec: dict, data_root: str, n: int, device: str,
                 cl, rg, _a, _b = forward_dense_network(rec["model"], net, x, head_nc)
                 dec = decode_dense_grid(cl.float(), rg.float(), img_size=imgsz,
                                         conf_thresh=conf, nms_iou=0.45)
-            mapped = []
-            for boxes, scores, labels in dec:
-                ids = np.asarray(head_map)[labels]
-                keep = ids >= 0
-                mapped.append((boxes[keep], scores[keep], ids[keep]))
-            per = to_metric_format(mapped, nc)[0]
+            dec = remap_decoded_predictions(dec, head_map)
+            per = to_metric_format(dec, nc)[0]
             ow, oh = (int(v) for v in tg[0]["orig_size"])
             pred = []
             for c in range(nc):

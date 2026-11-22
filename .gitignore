@@ -62,3 +62,8 @@ runs/
 **/labels.cache
 /data_cleaned/
 vehicle_obb_data/
+
+# Local evaluation exports & presentation/spreadsheet binaries
+/runs_v4_full_metrics*
+*.pptx
+*.ods

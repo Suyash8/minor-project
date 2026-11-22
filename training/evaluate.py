@@ -92,17 +92,16 @@ def evaluate_yolo_unified(
         device = "0" if torch.cuda.is_available() else "cpu"
 
     dev = torch.device("cuda:0" if str(device) in ("0", "cuda") else str(device))
-    from src.data.class_space import schema_for_weights
-    head_schema = schema_for_weights(weights)
+    from src.data.class_space import remap_class_id, resolve_head_mapping
     raw = AerialOBBDataset(dataset_name=dataset, data_dir=data_root, split=split)
     if len(raw) == 0:
         raise FileNotFoundError(f"No {dataset}/{split} images under {data_root}")
     class_names = list(raw.class_names)
     num_classes = len(class_names)
     model = YOLO(weights)
-    if head_schema is None:
-        names = model.names
-        head_schema = {"class_names": [names[i] for i in range(len(names))]}
+    head_mapping = resolve_head_mapping(
+        weights, class_names, yolo_names=getattr(model, "names", None)
+    )
 
     indices = list(range(len(raw)))
     if max_batches is not None:
@@ -165,11 +164,7 @@ def evaluate_yolo_unified(
                 conf = obb.conf.cpu().numpy()
                 cls = obb.cls.cpu().numpy().astype(int)
                 for (cx, cy, w, h, ar), s, c in zip(xywhr, conf, cls):
-                    if head_schema:
-                        name = head_schema["class_names"][c]
-                        if name not in class_names:
-                            continue
-                        c = class_names.index(name)
+                    c = remap_class_id(int(c), head_mapping)
                     if 0 <= c < num_classes:
                         # Verified conversion (synthetic round-trip test in
                         # tests/test_v4_units.py): same rectangle as the
@@ -261,6 +256,8 @@ def evaluate_yolo_unified(
                         for k, v in metrics["per_class_ap50"].items()},
         confusion_matrix=cm.tolist(),
         class_names=class_names,
+        head_num_classes=head_mapping.head_num_classes,
+        head_class_names=list(head_mapping.head_class_names),
         gt_instances=(common.count_instances(dataset, data_root, split)
                       if dataset in common.REAL_DATASETS else {}),
         timestamp=datetime.now(timezone.utc).isoformat(),
@@ -394,20 +391,20 @@ def evaluate_generic(
     else:
         dev = torch.device(device)
 
-    from src.data.class_space import schema_for_weights
-    head_schema = schema_for_weights(weights)
+    from src.data.class_space import remap_decoded_predictions, resolve_head_mapping
     raw = AerialOBBDataset(dataset_name=dataset, data_dir=data_root, split=split)
     if len(raw) == 0:
         raise FileNotFoundError(f"No {dataset}/{split} images under {data_root}")
     class_names = list(raw.class_names)
     num_classes = len(class_names)
+    head_mapping = resolve_head_mapping(weights, class_names)
     ds = UnifiedOBBDataset(raw, img_size=imgsz, augment=False,
                            resize_mode="letterbox", normalize_on_gpu=True)
     loader = DataLoader(ds, batch_size=batch, shuffle=False,
                         collate_fn=obb_collate_fn, num_workers=0,
                         pin_memory=(dev.type == "cuda"))
 
-    head_num_classes = len(head_schema["class_names"]) if head_schema else num_classes
+    head_num_classes = head_mapping.head_num_classes
     detector = get_model(model_name, device=str(dev), num_classes=head_num_classes)
     detector.load(weights_path=weights)
     net = detector.net.to(dev)
@@ -470,17 +467,7 @@ def evaluate_generic(
             # frame; GT comes straight from the dataset in original
             # coordinates (identical at every imgsz, never min-box
             # filtered), so area bands and mAP compare across families.
-            if head_schema:
-                # Compact heads are scattered into the original dataset metric space.
-                import numpy as _np
-                id_map = _np.asarray([class_names.index(n) if n in class_names else -1
-                                      for n in head_schema["class_names"]])
-                mapped = []
-                for boxes, scores, labels in decoded:
-                    ids = id_map[labels]
-                    keep = ids >= 0
-                    mapped.append((boxes[keep], scores[keep], ids[keep]))
-                decoded = mapped
+            decoded = remap_decoded_predictions(decoded, head_mapping)
             batch_pred = to_metric_format(decoded, num_classes)
             for pred_img, tgt in zip(batch_pred, targets):
                 ow, oh = (int(v) for v in tgt["orig_size"])
@@ -557,6 +544,8 @@ def evaluate_generic(
                         for k, v in metrics["per_class_ap50"].items()},
         confusion_matrix=cm.tolist(),
         class_names=class_names,
+        head_num_classes=head_mapping.head_num_classes,
+        head_class_names=list(head_mapping.head_class_names),
         gt_instances=(common.count_instances(dataset, data_root, split)
                       if dataset in common.REAL_DATASETS else {}),
         timestamp=datetime.now(timezone.utc).isoformat(),

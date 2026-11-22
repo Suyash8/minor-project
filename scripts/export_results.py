@@ -106,7 +106,12 @@ def _load_eval_checkpoints(run_dir: Path, run_name: str):
     ckpt_dir = run_dir / "checkpoints"
     # Unified v4 results are top-level eval_<dataset>_<split>.json files.
     for file in sorted(run_dir.glob("eval_*_test.json")):
-        data = json.loads(file.read_text())
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
         row = {c: _clean(data.get(c)) for c in METRIC_COLS}
         row.update(run=run_name, run_dir=str(run_dir), run_timestamp=_run_timestamp(run_dir),
                    phase="post_train", model=data.get("model"), dataset=data.get("dataset"),
@@ -204,12 +209,26 @@ def _load_benchmark_csvs(run_dir: Path, run_name: str):
 def _load_class_wise(run_dir: Path, run_name: str):
     """Per-class rows: repo class_wise_results CSVs + cross-eval per_class/."""
     rows = []
+    trained_on = None
+    manifest_file = run_dir / "run_manifest.json"
+    if manifest_file.is_file():
+        try:
+            trained_on = json.loads(manifest_file.read_text(encoding="utf-8")).get("dataset")
+        except (OSError, ValueError):
+            trained_on = None
     for file in sorted(run_dir.glob("eval_*_test.json")):
-        data = json.loads(file.read_text())
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        eval_ds = data.get("dataset")
+        src_ds = trained_on if (trained_on and eval_ds and trained_on != eval_ds) else None
         for item in data.get("per_class", []):
             rows.append(dict(run=run_name, run_dir=str(run_dir), phase="post_train",
-                model=data.get("model"), dataset=data.get("dataset"), source_dataset=None,
-                eval_dataset=data.get("dataset"), **{"class": item.get("name")},
+                model=data.get("model"), dataset=eval_ds, source_dataset=src_ds,
+                eval_dataset=eval_ds, **{"class": item.get("name")},
                 AP50=item.get("ap50"), AP75=item.get("ap75"),
                 **{"AP50-95": item.get("ap50_95")}, TP=item.get("tp"),
                 FP=item.get("fp"), FN=item.get("fn"), Precision=item.get("precision"),

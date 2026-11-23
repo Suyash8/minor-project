@@ -448,7 +448,8 @@ def train_dense_model(
     print(f"[*] Training Config  : {epochs} epochs | effective batch {batch_size} "
           f"= {micro_batch} x {accum_steps} accum | imgsz {img_size} | lr {lr} | workers {workers}")
     if dev.type == "cuda":
-        print(f"[*] AMP dtype        : {'bf16' if (hasattr(torch.cuda, 'is_bf16_supported') and torch.cuda.is_bf16_supported()) else 'fp16'}")
+        from src.training.engine_common import native_bf16_supported
+        print(f"[*] AMP dtype        : {'bf16' if native_bf16_supported(dev) else 'fp16'}")
 
     # 2. Datasets and Loaders (shared fast data layer, W3)
     max_train_samples = kwargs.get("max_train_samples", None)

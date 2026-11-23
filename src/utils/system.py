@@ -155,10 +155,12 @@ def auto_configure_hardware(
     final_train_batch = requested_train_batch_size if (requested_train_batch_size is not None and requested_train_batch_size > 0) else default_train_batch
     final_eval_batch = requested_eval_batch_size if (requested_eval_batch_size is not None and requested_eval_batch_size > 0) else default_eval_batch
 
-    # Determine recommended AMP dtype
+    # Determine recommended AMP dtype (native hardware bf16 only: SM >= 8.0)
     amp_mode = "fp16"
-    if actual_device == "cuda" and torch.cuda.is_bf16_supported():
-        amp_mode = "bf16"
+    if actual_device == "cuda":
+        from src.training.engine_common import native_bf16_supported
+        if native_bf16_supported(torch.device("cuda")):
+            amp_mode = "bf16"
 
     return {
         "device": actual_device,

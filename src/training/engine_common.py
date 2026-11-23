@@ -69,17 +69,36 @@ def seed_all(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+def native_bf16_supported(device: torch.device) -> bool:
+    """True only when the CUDA device has native hardware bf16 (SM >= 8.0).
+
+    PyTorch >= 2.4 defaults `is_bf16_supported(including_emulation=True)`, which
+    returns True on Turing GPUs like Tesla T4 (SM 7.5) and causes cuDNN
+    `FIND was unable to find an engine` crashes on bf16 convolutions.
+    """
+    if device.type != "cuda" or not torch.cuda.is_available():
+        return False
+    try:
+        major, _ = torch.cuda.get_device_capability(device)
+        if major < 8:
+            return False
+    except Exception:
+        return False
+    if not hasattr(torch.cuda, "is_bf16_supported"):
+        return False
+    try:
+        return bool(torch.cuda.is_bf16_supported(including_emulation=False))
+    except TypeError:
+        return bool(torch.cuda.is_bf16_supported())
+
+
 class AmpContext:
     """Resolve AMP dtype + GradScaler for the current device."""
 
     def __init__(self, device: torch.device):
         self.device = device
         self.enabled = device.type == "cuda"
-        self.use_bf16 = bool(
-            self.enabled
-            and hasattr(torch.cuda, "is_bf16_supported")
-            and torch.cuda.is_bf16_supported()
-        )
+        self.use_bf16 = native_bf16_supported(device)
         self.dtype = torch.bfloat16 if self.use_bf16 else torch.float16
         self.scaler: Optional[torch.amp.GradScaler] = None
         if self.enabled and not self.use_bf16:

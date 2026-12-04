@@ -62,7 +62,9 @@ MODE_PRESETS = {
     "full": ["stage", "train", "eval", "cross", "summary", "export", "report"],
     "train": ["stage", "train"],
     "eval": ["eval", "summary"],
+    "cross": ["stage", "cross", "summary", "export"],
     "cv": ["stage", "cv"],
+    "kfold": ["stage", "cv"],
 }
 DEFAULT_MIRROR_DIR = "/content/drive/MyDrive/object-detection/runs_v4"
 
@@ -637,6 +639,10 @@ def run_suite_step(step: str, datasets: List[str], models: List[str],
                 argv += ["--datasets", *real_datasets]
             if args.device:
                 argv += ["--device", args.device]
+            if args.batch:
+                argv += ["--batch", str(args.batch)]
+            if args.img_size:
+                argv += ["--imgsz", str(args.img_size)]
             cross_root = eval_data_root(datasets, args,
                                         handles or {})
             if cross_root or args.data_dir:

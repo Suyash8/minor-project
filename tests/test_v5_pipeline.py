@@ -209,6 +209,99 @@ class TestV5StandardizedPipeline(unittest.TestCase):
             summary = json.loads((cv_dir / "cv_summary.json").read_text(encoding="utf-8"))
             self.assertEqual(summary["completed_folds"], 2)
 
+    def test_cross_dataset_eval_full_v43_metrics_and_manifestless_run(self) -> None:
+        import os
+        from tests.mock_data import create_mock_dataset
+        from src.models import get_model
+        from training import cross_eval
+        import torch
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            data_root = tmp / "data"
+            runs_dir = tmp / "runs"
+            res_dir = tmp / "results"
+
+            # Create tiny synthetic visdrone, dota, codrone splits in cleaned 8-class layout
+            from training.common import CLASSES as CANONICAL_CLASSES
+            for ds in ("visdrone", "dota", "codrone"):
+                create_mock_dataset("mock", tmp / f"raw_{ds}", num_train=2, num_val=2, img_size=(160, 160))
+                raw_ds = tmp / f"raw_{ds}" / "mock"
+                ds_dir = data_root / ds
+                ds_dir.mkdir(parents=True, exist_ok=True)
+                for split in ("train", "val", "test"):
+                    (ds_dir / split).mkdir(exist_ok=True)
+                    for sub in ("images", "labels"):
+                        os.symlink(raw_ds / sub / split, ds_dir / split / sub)
+                yaml_lines = [
+                    f"path: {ds_dir.resolve()}",
+                    "train: train/images",
+                    "val: val/images",
+                    "test: test/images",
+                    "names:",
+                ] + [f"  {i}: {name}" for i, name in enumerate(CANONICAL_CLASSES)]
+                (ds_dir / "dataset.yaml").write_text("\n".join(yaml_lines) + "\n", encoding="utf-8")
+
+            # Build a manifest-less run dir named visdrone_custom-obb (like standalone Colab runs)
+            run_dir = runs_dir / "train" / "visdrone_custom-obb"
+            (run_dir / "weights").mkdir(parents=True)
+            det = get_model("custom-obb", device="cpu", num_classes=8)
+            det.load()
+            torch.save(det.net.state_dict(), run_dir / "weights" / "best.pt")
+
+            # Verify run_info infers trained_on & model from folder name without run_manifest.json
+            info = cross_eval.run_info(str(run_dir))
+            self.assertEqual(info["trained_on"], "visdrone")
+            self.assertEqual(info["model"], "custom-obb")
+
+            # Evaluate visdrone_custom-obb across ALL THREE datasets: visdrone, dota, codrone
+            cross_eval.main([
+                "--runs-dir", str(runs_dir),
+                "--results-dir", str(res_dir),
+                "--data-root", str(data_root),
+                "--datasets", "visdrone", "dota", "codrone",
+                "--split", "test",
+                "--imgsz", "160",
+                "--batch", "2",
+                "--device", "cpu",
+            ])
+
+            # 1. Per-dataset v4.3 eval JSON saved in run_dir for all 3 datasets
+            from training import common as _common
+            for ds in ("visdrone", "dota", "codrone"):
+                jf = run_dir / f"eval_{ds}_test.json"
+                self.assertTrue(jf.is_file(), f"missing {jf}")
+                data = json.loads(jf.read_text(encoding="utf-8"))
+                self.assertEqual(data["metric_version"], _common.CURRENT_METRIC_VERSION)
+                self.assertIn("accounting", data)
+                self.assertIn("iou_mean", data["accounting"])
+                self.assertIn("per_class", data)
+
+            # 2. cross_eval.csv has all 3 rows + full v4.3 metric columns
+            ce_csv = runs_dir / "cross_eval.csv"
+            self.assertTrue(ce_csv.is_file())
+            with ce_csv.open(encoding="utf-8") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 3)
+            self.assertEqual({r["eval_on"] for r in rows}, {"visdrone", "dota", "codrone"})
+            for r in rows:
+                self.assertEqual(r["trained_on"], "visdrone")
+                self.assertEqual(r["model"], "custom-obb")
+                for col in ("map50", "map75", "map50_95", "macro_precision", "macro_recall", "macro_f1", "tp", "fp", "fn", "imgs_per_sec"):
+                    self.assertIn(col, r)
+
+            # 3. cross_eval_per_class.csv has per-class rows for all 3 datasets
+            pc_csv = runs_dir / "cross_eval_per_class.csv"
+            self.assertTrue(pc_csv.is_file())
+            with pc_csv.open(encoding="utf-8") as f:
+                pc_rows = list(csv.DictReader(f))
+            self.assertGreaterEqual(len(pc_rows), 3 * 8)
+            self.assertIn("iou_mean", pc_rows[0])
+
+            # 4. cross_eval.md & cross_eval.json written cleanly
+            self.assertIn("Detailed metrics per (run, dataset)", (runs_dir / "cross_eval.md").read_text(encoding="utf-8"))
+            self.assertTrue((runs_dir / "cross_eval.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

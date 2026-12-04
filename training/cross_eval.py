@@ -26,6 +26,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import sys
@@ -41,13 +42,31 @@ def discover_runs(runs_dir: str) -> list[str]:
     return common.discover_run_dirs(runs_dir)
 
 
+def _infer_dataset_model_from_name(name: str) -> tuple[str, str]:
+    """Infer (trained_on, model) from '<dataset>_<model>' dir name if manifest is absent."""
+    lower = name.lower()
+    for ds in ("visdrone", "codrone", "dota", "mock"):
+        prefix = f"{ds}_"
+        if lower.startswith(prefix) and len(name) > len(prefix):
+            return ds, name[len(prefix):]
+    return "?", "?"
+
+
 def run_info(run_dir: str) -> dict:
+    run_name = os.path.basename(os.path.normpath(run_dir))
     man = os.path.join(run_dir, "run_manifest.json")
-    info = dict(run=os.path.basename(run_dir), model="?", trained_on="?")
+    inferred_ds, inferred_model = _infer_dataset_model_from_name(run_name)
+    info = dict(run=run_name, model=inferred_model, trained_on=inferred_ds)
     if os.path.isfile(man):
-        with open(man) as f:
-            m = json.load(f)
-        info.update(model=m.get("model", "?"), trained_on=m.get("dataset", "?"))
+        try:
+            with open(man) as f:
+                m = json.load(f)
+            info.update(
+                model=m.get("model") or inferred_model,
+                trained_on=m.get("dataset") or inferred_ds,
+            )
+        except (OSError, ValueError):
+            pass
     return info
 
 
@@ -171,10 +190,38 @@ def main(argv=None):
                           f"'{r.get('coord_space')}' is from an older, "
                           f"incompatible eval protocol - re-run evaluation")
                     continue
-                rows.append(dict(**info, eval_on=ds,
-                                 map50=r["map50"], map50_95=r["map50_95"],
-                                 per_class=r["per_class"],
-                                 json_path=r.get("json_path")))
+                acc = r.get("accounting") if isinstance(r.get("accounting"), dict) else {}
+                spd = r.get("speed_ms") if isinstance(r.get("speed_ms"), dict) else {}
+                rows.append(dict(
+                    **info,
+                    eval_on=ds,
+                    split=r.get("split", a.split),
+                    imgsz=r.get("imgsz", a.imgsz),
+                    map50=float(r["map50"]),
+                    map75=r.get("map75"),
+                    map50_95=float(r["map50_95"]),
+                    ap_small=r.get("ap_small"),
+                    ap_medium=r.get("ap_medium"),
+                    ap_large=r.get("ap_large"),
+                    macro_precision=acc.get("macro_precision"),
+                    macro_recall=acc.get("macro_recall"),
+                    macro_f1=acc.get("macro_f1"),
+                    iou_mean=acc.get("iou_mean"),
+                    instances=acc.get("instances"),
+                    predictions=acc.get("predictions"),
+                    tp=acc.get("tp"),
+                    fp=acc.get("fp"),
+                    fn=acc.get("fn"),
+                    imgs_per_sec=r.get("imgs_per_sec"),
+                    latency_ms=spd.get("inference"),
+                    parameters=r.get("parameters"),
+                    evaluated_from=r.get("evaluated_from"),
+                    metric_version=r.get("metric_version"),
+                    accounting=acc,
+                    per_class=r.get("per_class", []),
+                    per_class_ap50=r.get("per_class_ap50", {}),
+                    json_path=r.get("json_path"),
+                ))
             except FileNotFoundError as e:
                 print(f"[skip] {ds}: {e}")
                 failures.append(dict(run=info["run"], eval_on=ds,
@@ -188,17 +235,70 @@ def main(argv=None):
             f" ({len(failures)} cell failures, first: {failures[0]})"
             if failures else ""))
 
-    # ---- csv ----
-    csv_path = os.path.join(runs_dir, "cross_eval.csv")
-    with open(csv_path, "w") as f:
-        f.write("run,model,trained_on,eval_on,map50,map50_95\n")
-        for r in rows:
-            f.write(f"{r['run']},{r['model']},{r['trained_on']},"
-                    f"{r['eval_on']},{r['map50']:.5f},{r['map50_95']:.5f}\n")
+    def _fmt(v, digits=5):
+        if v is None or v == "":
+            return ""
+        if isinstance(v, (int, float)):
+            return f"{v:.{digits}f}" if isinstance(v, float) else str(v)
+        return str(v)
 
-    # ---- markdown matrix ----
+    # ---- csv (full v4.3 metrics per run x dataset) ----
+    csv_path = os.path.join(runs_dir, "cross_eval.csv")
+    csv_cols = [
+        "run", "model", "trained_on", "eval_on", "split", "imgsz",
+        "map50", "map75", "map50_95", "ap_small", "ap_medium", "ap_large",
+        "macro_precision", "macro_recall", "macro_f1", "iou_mean",
+        "instances", "predictions", "tp", "fp", "fn",
+        "imgs_per_sec", "latency_ms", "parameters",
+        "evaluated_from", "metric_version",
+    ]
+    with open(csv_path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=csv_cols)
+        w.writeheader()
+        for r in rows:
+            w.writerow({
+                k: (_fmt(r.get(k)) if isinstance(r.get(k), float) else ("" if r.get(k) is None else r.get(k)))
+                for k in csv_cols
+            })
+
+    # ---- per-class csv (full v4.3 per-class accounting across all cells) ----
+    pc_csv_path = os.path.join(runs_dir, "cross_eval_per_class.csv")
+    pc_cols = [
+        "run", "model", "trained_on", "eval_on", "split",
+        "class_name", "instances", "tp", "fp", "fn",
+        "precision", "recall", "f1", "iou_mean", "ap50", "ap50_95",
+    ]
+    with open(pc_csv_path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=pc_cols)
+        w.writeheader()
+        for r in rows:
+            pc = r.get("per_class") or []
+            if isinstance(pc, list):
+                for item in pc:
+                    if not isinstance(item, dict):
+                        continue
+                    w.writerow({
+                        "run": r["run"],
+                        "model": r["model"],
+                        "trained_on": r["trained_on"],
+                        "eval_on": r["eval_on"],
+                        "split": r["split"],
+                        "class_name": item.get("name", ""),
+                        "instances": item.get("instances", ""),
+                        "tp": item.get("tp", ""),
+                        "fp": item.get("fp", ""),
+                        "fn": item.get("fn", ""),
+                        "precision": _fmt(item.get("precision")),
+                        "recall": _fmt(item.get("recall")),
+                        "f1": _fmt(item.get("f1")),
+                        "iou_mean": _fmt(item.get("iou_mean")),
+                        "ap50": _fmt(item.get("ap50")),
+                        "ap50_95": _fmt(item.get("ap50_95")),
+                    })
+
+    # ---- markdown matrix + full metrics table ----
     md_path = os.path.join(runs_dir, "cross_eval.md")
-    with open(md_path, "w") as f:
+    with open(md_path, "w", encoding="utf-8") as f:
         f.write(f"# Cross-dataset evaluation ({a.split} split, imgsz="
                 f"{a.imgsz or 'per-run trained'})\n\n")
         head = "| run (model / trained on) | " + \
@@ -215,9 +315,24 @@ def main(argv=None):
             f.write(f"| {info['run']}<br>({info['model']} / {info['trained_on']}) | "
                     + " | ".join(cells) + " |\n")
 
+        f.write("\n## Detailed metrics per (run, dataset)\n\n")
+        f.write("| run | trained_on | eval_on | mAP50 | mAP75 | mAP50-95 | Macro P | Macro R | Macro F1 | mIoU | TP | FP | FN | FPS |\n")
+        f.write("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+        for r in rows:
+            f.write(
+                f"| {r['run']} | {r['trained_on']} | {r['eval_on']} | "
+                f"{_fmt(r.get('map50'), 4)} | {_fmt(r.get('map75'), 4) or '—'} | {_fmt(r.get('map50_95'), 4)} | "
+                f"{_fmt(r.get('macro_precision'), 4) or '—'} | {_fmt(r.get('macro_recall'), 4) or '—'} | "
+                f"{_fmt(r.get('macro_f1'), 4) or '—'} | {_fmt(r.get('iou_mean'), 4) or '—'} | "
+                f"{r.get('tp') if r.get('tp') is not None else '—'} | "
+                f"{r.get('fp') if r.get('fp') is not None else '—'} | "
+                f"{r.get('fn') if r.get('fn') is not None else '—'} | "
+                f"{_fmt(r.get('imgs_per_sec'), 1) or '—'} |\n"
+            )
+
     # ---- json ----
     json_path = os.path.join(runs_dir, "cross_eval.json")
-    with open(json_path, "w") as f:
+    with open(json_path, "w", encoding="utf-8") as f:
         json.dump(dict(split=a.split, imgsz=(a.imgsz or "per-run trained"), rows=rows,
                        failures=failures), f, indent=2)
 
@@ -291,7 +406,7 @@ def main(argv=None):
     except Exception as e:
         print(f"[cross][warn] publication matrix/figures not written: {e}")
 
-    print(f"\nwrote:\n  {csv_path}\n  {md_path}\n  {json_path}")
+    print(f"\nwrote:\n  {csv_path}\n  {pc_csv_path}\n  {md_path}\n  {json_path}")
     if heat_path:
         print(f"  {heat_path}")
     for pth in pub:

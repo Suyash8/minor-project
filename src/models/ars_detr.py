@@ -59,12 +59,12 @@ class RotatedDeformableAttention(nn.Module):
         q_rot = self.q_proj(query + self.rot_proj(angles))
 
         # Predict normalized local offsets & attention weights
-        offsets = self.offset_proj(q_rot).view(B, Q, self.num_heads, self.n_points, 2)
-        attn_w = F.softmax(self.attn_weights_proj(q_rot).view(B, Q, self.num_heads, self.n_points), dim=-1)
+        offsets = self.offset_proj(q_rot).reshape(B, Q, self.num_heads, self.n_points, 2)
+        attn_w = F.softmax(self.attn_weights_proj(q_rot).reshape(B, Q, self.num_heads, self.n_points), dim=-1)
 
         # Rotate offsets by predicted object angle and scale by box size
-        cos_a = torch.cos(angles).view(B, Q, 1, 1)
-        sin_a = torch.sin(angles).view(B, Q, 1, 1)
+        cos_a = torch.cos(angles).reshape(B, Q, 1, 1)
+        sin_a = torch.sin(angles).reshape(B, Q, 1, 1)
         ox = offsets[..., 0] * (ref_boxes[..., 2:3].unsqueeze(-1).clamp(min=0.01) * 0.5)
         oy = offsets[..., 1] * (ref_boxes[..., 3:4].unsqueeze(-1).clamp(min=0.01) * 0.5)
         rx = ox * cos_a - oy * sin_a
@@ -75,11 +75,11 @@ class RotatedDeformableAttention(nn.Module):
         # Reshape (B, Q, H, P, 2) -> (B*H, Q, P, 2) for grid_sample on head value maps
         grid = torch.stack([loc_x, loc_y], dim=-1).permute(0, 2, 1, 3, 4).reshape(B * self.num_heads, Q, self.n_points, 2)
 
-        v_2d = self.v_proj(feat_2d).view(B * self.num_heads, self.head_dim, feat_2d.shape[2], feat_2d.shape[3])
+        v_2d = self.v_proj(feat_2d).reshape(B * self.num_heads, self.head_dim, feat_2d.shape[2], feat_2d.shape[3])
         sampled = F.grid_sample(
             v_2d.float(), grid.float(), mode="bilinear", padding_mode="zeros", align_corners=False
         )  # (B*H, D, Q, P)
-        sampled = sampled.view(B, self.num_heads, self.head_dim, Q, self.n_points).permute(0, 3, 1, 4, 2).to(dtype=query.dtype)
+        sampled = sampled.reshape(B, self.num_heads, self.head_dim, Q, self.n_points).permute(0, 3, 1, 4, 2).to(dtype=query.dtype)
         out = (sampled * attn_w.unsqueeze(-1)).sum(dim=3).reshape(B, Q, C)
         return self.out_proj(out)
 

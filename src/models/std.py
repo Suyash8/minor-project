@@ -65,7 +65,7 @@ class ViTBlock(nn.Module):
     def forward(self, x: torch.Tensor, H: int, W: int) -> torch.Tensor:
         normed = self.norm1(x)
         B, _, C = normed.shape
-        spatial_mask = self.cam_gate(normed.transpose(1, 2).view(B, C, H, W)).flatten(2).transpose(1, 2)
+        spatial_mask = self.cam_gate(normed.transpose(1, 2).reshape(B, C, H, W)).flatten(2).transpose(1, 2)
         attn_out, _ = self.attn(normed * spatial_mask, normed, normed)
         x = x + attn_out
         x = x + self.mlp(self.norm2(x))

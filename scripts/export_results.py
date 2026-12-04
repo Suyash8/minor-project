@@ -54,7 +54,7 @@ if str(PROJECT_ROOT) not in sys.path:
 METRIC_COLS = [
     "map50", "map75", "map50_95",
     "ap_small", "ap_medium", "ap_large",
-    "precision", "recall", "f1", "accuracy", "specificity",
+    "precision", "recall", "f1", "iou_mean", "accuracy", "specificity",
     "angle_mae", "angle_rmse", "pearson_r", "spearman_rho", "r2_score",
     "center_offset_mae", "center_offset_rmse", "aspect_ratio_r2",
     "fps", "mean_latency_ms",
@@ -113,9 +113,23 @@ def _load_eval_checkpoints(run_dir: Path, run_name: str):
         if not isinstance(data, dict):
             continue
         row = {c: _clean(data.get(c)) for c in METRIC_COLS}
+        acc = data.get("accounting") or {}
+        spd = data.get("speed_ms") or {}
+        if row.get("precision") is None:
+            row["precision"] = _clean(acc.get("macro_precision"))
+        if row.get("recall") is None:
+            row["recall"] = _clean(acc.get("macro_recall"))
+        if row.get("f1") is None:
+            row["f1"] = _clean(acc.get("macro_f1"))
+        if row.get("iou_mean") is None:
+            row["iou_mean"] = _clean(acc.get("iou_mean"))
+        if row.get("fps") is None:
+            row["fps"] = _clean(data.get("imgs_per_sec"))
+        if row.get("mean_latency_ms") is None:
+            row["mean_latency_ms"] = _clean(spd.get("inference"))
         row.update(run=run_name, run_dir=str(run_dir), run_timestamp=_run_timestamp(run_dir),
                    phase="post_train", model=data.get("model"), dataset=data.get("dataset"),
-                   total_gt_boxes=data.get("accounting", {}).get("instances"))
+                   total_gt_boxes=acc.get("instances"))
         rows.append(row)
     if not ckpt_dir.is_dir():
         return rows
@@ -232,7 +246,8 @@ def _load_class_wise(run_dir: Path, run_name: str):
                 AP50=item.get("ap50"), AP75=item.get("ap75"),
                 **{"AP50-95": item.get("ap50_95")}, TP=item.get("tp"),
                 FP=item.get("fp"), FN=item.get("fn"), Precision=item.get("precision"),
-                Recall=item.get("recall"), F1=item.get("f1"), total_instances=item.get("instances")))
+                Recall=item.get("recall"), F1=item.get("f1"), mIoU=item.get("iou_mean"),
+                total_instances=item.get("instances")))
     # 1. repo-style class_wise_results_*.csv (inside the run dir OR its parent root)
     candidates = sorted(run_dir.rglob("class_wise_results_*.csv"))
     parent = run_dir.parent

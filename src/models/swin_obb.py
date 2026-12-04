@@ -198,8 +198,8 @@ class SwinOBBNet(nn.Module):
         for block in self.stage3:
             x3 = block(x3, H3, W3)
 
-        f2 = x2.transpose(1, 2).view(B, -1, H2, W2)
-        f3 = self.fpn_lat3(x3.transpose(1, 2).view(B, -1, H3, W3))
+        f2 = x2.transpose(1, 2).reshape(B, -1, H2, W2)
+        f3 = self.fpn_lat3(x3.transpose(1, 2).reshape(B, -1, H3, W3))
         f3_up = F.interpolate(f3, size=(H2, W2), mode="bilinear", align_corners=False)
         fused = self.fpn_out(f2 + f3_up).flatten(2).transpose(1, 2)
 

@@ -55,13 +55,14 @@ from training import common  # noqa: E402
 from training.staging import StageHandle, check_disk_guard, start_background_stage  # noqa: E402
 from src.training.train_dense import GracefulStop  # noqa: E402
 
-PIPELINE_VERSION = "4.2.0"
+PIPELINE_VERSION = "5.0.0"
 STATE_FILENAME = "pipeline_state.json"
-STEPS = ["stage", "train", "eval", "cross", "summary", "export", "report"]
+STEPS = ["stage", "train", "eval", "cv", "cross", "summary", "export", "report"]
 MODE_PRESETS = {
     "full": ["stage", "train", "eval", "cross", "summary", "export", "report"],
     "train": ["stage", "train"],
     "eval": ["eval", "summary"],
+    "cv": ["stage", "cv"],
 }
 DEFAULT_MIRROR_DIR = "/content/drive/MyDrive/object-detection/runs_v4"
 
@@ -205,6 +206,17 @@ def order_jobs(models: List[str], order: str) -> List[str]:
     key = lambda m: (MODEL_SIZE_RANK.get(m, 2), m)  # noqa: E731
     if order == "bigfirst":
         return sorted(models, key=lambda m: (-MODEL_SIZE_RANK.get(m, 2), m))
+    if order == "alternating":
+        ranked = sorted(models, key=lambda m: (-MODEL_SIZE_RANK.get(m, 2), m))
+        out: List[str] = []
+        lo, hi = 0, len(ranked) - 1
+        while lo <= hi:
+            out.append(ranked[lo])
+            if lo != hi:
+                out.append(ranked[hi])
+            lo += 1
+            hi -= 1
+        return out
     return sorted(models, key=key)
 
 
@@ -530,36 +542,86 @@ def eval_data_root(datasets: List[str], args: argparse.Namespace,
     return None  # resolve_data_root default (no staging in play)
 
 
-def run_eval_step(datasets: List[str], models: List[str],
-                  args: argparse.Namespace, state: PipelineState,
-                  handles: Optional[Dict[str, StageHandle]] = None) -> None:
+def _evaluate_single_job(ds: str, m: str, args: argparse.Namespace,
+                         state: PipelineState, eval_root: Optional[str]) -> None:
     from training.evaluate import evaluate_run
 
-    eval_root = eval_data_root(datasets, args, handles or {})
+    job = state.job(ds, m)
+    if job["status"] != "done" and not job.get("run_dir"):
+        print(f"[eval] skipping {ds}/{m}: no completed training run")
+        return
+    run_dir = job.get("run_dir") or _resolve_run_dir(args, ds, m)
+    try:
+        # Re-evaluate selected best weights on validation, then held-out test.
+        evaluate_run(run_dir=run_dir, dataset=ds, split="val",
+                     imgsz=(args.img_size or None), batch=args.batch or 8,
+                     device=args.device, data_root=eval_root, test_mode=args.test)
+        evaluate_run(
+            run_dir=run_dir, dataset=ds, split="test",
+            imgsz=(args.img_size or None),  # None -> trained img_size from manifest (review A5)
+            batch=args.batch or 8,
+            device=args.device, data_root=eval_root,
+            test_mode=args.test)
+        state.set_job(ds, m, eval_status="done", error=None)
+        mirror_run_metadata(run_dir, args.mirror_dir)
+    except Exception as e:
+        print(f"[eval][FAIL] {ds}/{m}: {e}", flush=True)
+        state.set_job(ds, m, error=f"eval: {e}", eval_status="failed")
 
+
+def run_eval_step(datasets: List[str], models: List[str],
+                  args: argparse.Namespace, state: PipelineState,
+                  handles: Optional[Dict[str, StageHandle]] = None,
+                  already_evaluated: Optional[set] = None) -> None:
+    eval_root = eval_data_root(datasets, args, handles or {})
+    done_set = already_evaluated or set()
     for ds in datasets:
         for m in models:
-            job = state.job(ds, m)
-            if job["status"] != "done" and not job.get("run_dir"):
-                print(f"[eval] skipping {ds}/{m}: no completed training run")
+            if (ds, m) in done_set:
                 continue
-            run_dir = job.get("run_dir") or _resolve_run_dir(args, ds, m)
-            try:
-                # Re-evaluate selected best weights on validation, then held-out test.
-                evaluate_run(run_dir=run_dir, dataset=ds, split="val",
-                             imgsz=(args.img_size or None), batch=args.batch or 8,
-                             device=args.device, data_root=eval_root, test_mode=args.test)
-                evaluate_run(
-                    run_dir=run_dir, dataset=ds, split="test",
-                    imgsz=(args.img_size or None),  # None -> trained img_size from manifest (review A5)
-                    batch=args.batch or 8,
-                    device=args.device, data_root=eval_root,
-                    test_mode=args.test)
-                state.set_job(ds, m, eval_status="done", error=None)
-                mirror_run_metadata(run_dir, args.mirror_dir)
-            except Exception as e:
-                print(f"[eval][FAIL] {ds}/{m}: {e}", flush=True)
-                state.set_job(ds, m, error=f"eval: {e}", eval_status="failed")
+            _evaluate_single_job(ds, m, args, state, eval_root)
+
+
+def run_cv_step(datasets: List[str], models: List[str],
+                args: argparse.Namespace, state: PipelineState,
+                handles: Optional[Dict[str, StageHandle]] = None) -> None:
+    from training.cross_validate import run_cross_validation
+
+    cv_root = eval_data_root(datasets, args, handles or {}) or args.data_dir
+    folds = args.cv_folds if args.cv_folds and args.cv_folds >= 2 else 5
+    pairs = ([(ds, m) for m in models for ds in datasets]
+             if args.loop_by == "model"
+             else [(ds, m) for ds in datasets for m in models])
+    had_error = False
+    for ds, m in pairs:
+        try:
+            run_cross_validation(
+                model=m,
+                dataset=ds,
+                data_root=common.resolve_data_root(cv_root),
+                runs_dir=args.runs_dir,
+                folds=folds,
+                seed=args.seed,
+                epochs=args.epochs,
+                batch=args.batch,
+                img_size=args.img_size,
+                lr=args.lr,
+                weight_decay=args.weight_decay,
+                patience=args.patience,
+                device=args.device,
+                workers=args.workers,
+                auto_resume=args.auto_resume,
+                test_mode=args.test,
+                max_batches=args.max_batches,
+                eval_test=args.cv_eval_test,
+            )
+            state.set_job(ds, m, status="done", error=None, traceback=None)
+        except Exception as e:
+            had_error = True
+            print(f"[cv][FAIL] {ds}/{m}: {e}", flush=True)
+            state.set_job(ds, m, status="failed", error=str(e),
+                          traceback=traceback.format_exc())
+    state.set_suite_step("cv", "failed" if had_error else "done")
 
 
 def run_suite_step(step: str, datasets: List[str], models: List[str],
@@ -631,10 +693,21 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                    help="comma-separated subset of " + ",".join(STEPS))
     p.add_argument("--mode", choices=sorted(MODE_PRESETS), default="full",
                    help="step preset (ignored when --steps is given)")
-    p.add_argument("--order", choices=["smallfirst", "bigfirst"],
+    p.add_argument("--order", choices=["smallfirst", "bigfirst", "alternating"],
                    default="smallfirst",
-                   help="job ordering: small/fast first banks results before a "
-                        "time-limited session dies")
+                   help="job ordering: smallfirst, bigfirst, or alternating "
+                        "(costliest <-> cheapest interleaved)")
+    p.add_argument("--loop-by", choices=["dataset", "model"], default="dataset",
+                   help="outer loop axis: 'dataset' (default) or 'model' "
+                        "(run one model across all datasets before moving on)")
+    p.add_argument("--eval-after-each", action="store_true",
+                   help="run val+test evaluation immediately after each "
+                        "(model, dataset) finishes training")
+    p.add_argument("--cv-folds", type=int, default=0,
+                   help="enable stratified K-fold cross-validation when >= 2 "
+                        "(also used by --mode cv / --steps cv, default 5)")
+    p.add_argument("--cv-eval-test", action="store_true",
+                   help="during CV, also evaluate each fold on held-out test")
     p.add_argument("--test", action="store_true",
                    help="smoke mode: 1 epoch, 2 batches, imgsz 160, workers 0 "
                         "(use --datasets mock for the no-GPU/no-data path)")
@@ -743,6 +816,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     steps = ([s.strip() for s in args.steps.split(",") if s.strip()]
              if args.steps else list(MODE_PRESETS[args.mode]))
+    if args.cv_folds and args.cv_folds >= 2 and "cv" not in steps:
+        steps.append("cv")
     bad_steps = [s for s in steps if s not in STEPS]
     if bad_steps:
         raise SystemExit(f"unknown step(s): {bad_steps} (choose from {STEPS})")
@@ -773,60 +848,68 @@ def main(argv: Optional[List[str]] = None) -> int:
     state.save()
 
     handles: Dict[str, StageHandle] = {}
+    evaluated_inline: set = set()
     try:
         if "stage" in steps:
             run_stage_step(datasets, args, handles)
 
         if "train" in steps:
-            for ds in datasets:
-                ds_schema = None
-                for m in models:
-                    job = state.job(ds, m)
-                    if args.auto_resume and job["status"] == "done":
-                        from src.data.class_space import prepare_class_view, save_schema
-                        if ds_schema is None:
-                            handle = handles.get(ds)
-                            if handle is not None and not handle.wait():
-                                raise RuntimeError("Cannot verify completed job against incomplete staging")
-                            root = handle.dst_root if handle is not None else args.data_dir
-                            _, ds_schema = prepare_class_view(ds, common.resolve_data_root(root))
-                        run_dir = job.get("run_dir") or _resolve_run_dir(args, ds, m)
-                        save_schema(run_dir, ds_schema, resume=True)
-                        # Target-epoch-aware resume: if user requests more epochs than
-                        # previously trained (e.g. tuned default 60/80 vs early 20-epoch run),
-                        # resume and continue rather than skipping.
-                        manifest_path = Path(run_dir) / "run_manifest.json"
-                        already_trained = 0
-                        if manifest_path.exists():
-                            try:
-                                m_data = json.loads(manifest_path.read_text())
-                                already_trained = int(m_data.get("final_metrics", {}).get("epochs_trained", 0))
-                            except Exception:
-                                pass
-                        from training.colab_recovery import checkpoint_epoch
-                        checkpoint = Path(run_dir)/"weights/last.pt"
-                        verified = checkpoint_epoch(checkpoint)
-                        # A manifest can survive one mirror cycle ahead of last.pt.
-                        # Only the selected checkpoint proves recoverable epochs.
-                        already_trained = min(already_trained, verified) if verified is not None else 0
-                        tuned = apply_tuned_defaults(m, epochs=args.epochs, lr=args.lr,
-                                                     weight_decay=args.weight_decay,
-                                                     batch_size=args.batch, img_size=args.img_size,
-                                                     patience=args.patience)
-                        target_epochs = tuned.get("epochs")
-                        if target_epochs is not None and already_trained >= target_epochs:
-                            print(f"[pipeline] skip {ds}/{m}: already done ({already_trained}/{target_epochs} epochs)")
-                            continue
-                        elif target_epochs is not None and already_trained < target_epochs:
-                            print(f"[pipeline] resume {ds}/{m}: previously completed {already_trained} epochs, continuing to target {target_epochs} epochs")
-                        else:
-                            print(f"[pipeline] skip {ds}/{m}: already done")
-                            continue
+            pairs = ([(ds, m) for m in models for ds in datasets]
+                     if args.loop_by == "model"
+                     else [(ds, m) for ds in datasets for m in models])
+            schema_cache: Dict[str, Any] = {}
+            for ds, m in pairs:
+                job = state.job(ds, m)
+                skip_train = False
+                if args.auto_resume and job["status"] == "done":
+                    from src.data.class_space import prepare_class_view, save_schema
+                    if ds not in schema_cache:
+                        handle = handles.get(ds)
+                        if handle is not None and not handle.wait():
+                            raise RuntimeError("Cannot verify completed job against incomplete staging")
+                        root = handle.dst_root if handle is not None else args.data_dir
+                        _, schema_cache[ds] = prepare_class_view(ds, common.resolve_data_root(root))
+                    run_dir = job.get("run_dir") or _resolve_run_dir(args, ds, m)
+                    save_schema(run_dir, schema_cache[ds], resume=True)
+                    manifest_path = Path(run_dir) / "run_manifest.json"
+                    already_trained = 0
+                    if manifest_path.exists():
+                        try:
+                            m_data = json.loads(manifest_path.read_text())
+                            already_trained = int(m_data.get("final_metrics", {}).get("epochs_trained", 0))
+                        except Exception:
+                            pass
+                    from training.colab_recovery import checkpoint_epoch
+                    checkpoint = Path(run_dir) / "weights/last.pt"
+                    verified = checkpoint_epoch(checkpoint)
+                    already_trained = min(already_trained, verified) if verified is not None else 0
+                    tuned = apply_tuned_defaults(m, epochs=args.epochs, lr=args.lr,
+                                                 weight_decay=args.weight_decay,
+                                                 batch_size=args.batch, img_size=args.img_size,
+                                                 patience=args.patience)
+                    target_epochs = tuned.get("epochs")
+                    if target_epochs is not None and already_trained >= target_epochs:
+                        print(f"[pipeline] skip {ds}/{m}: already done ({already_trained}/{target_epochs} epochs)")
+                        skip_train = True
+                    elif target_epochs is not None and already_trained < target_epochs:
+                        print(f"[pipeline] resume {ds}/{m}: previously completed {already_trained} epochs, continuing to target {target_epochs} epochs")
+                    else:
+                        print(f"[pipeline] skip {ds}/{m}: already done")
+                        skip_train = True
+                if not skip_train:
                     print(f"\n[pipeline] === train {m} on {ds} ===")
                     run_train_job(ds, m, args, handles, state)
+                if args.eval_after_each and "eval" in steps:
+                    ev_root = eval_data_root([ds], args, handles)
+                    _evaluate_single_job(ds, m, args, state, ev_root)
+                    evaluated_inline.add((ds, m))
 
         if "eval" in steps:
-            run_eval_step(datasets, models, args, state, handles)
+            run_eval_step(datasets, models, args, state, handles,
+                          already_evaluated=evaluated_inline)
+
+        if "cv" in steps:
+            run_cv_step(datasets, models, args, state, handles)
 
         for suite_step in ("cross", "summary", "export", "report"):
             if suite_step in steps:

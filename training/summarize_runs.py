@@ -164,9 +164,12 @@ def summarize_run(run_dir: str) -> dict | None:
             print(f"[skip] {os.path.basename(run_dir)}: {os.path.basename(ev)} has non-finite mAP")
             row["eval_status"] = "non_finite"
         else:
+            acc = e.get("accounting") or {}
             row["eval_status"] = "verified"
             row["map50_test"] = e.get("map50", "")
             row["map5095_test"] = e.get("map50_95", "")
+            row["macro_f1_test"] = acc.get("macro_f1", "")
+            row["miou_test"] = acc.get("iou_mean", "") if acc.get("iou_mean") is not None else ""
             row["params_m"] = round(e.get("parameters", 0) / 1e6, 2)
             row["latency_ms"] = (e.get("speed_ms") or {}).get("inference", "")
             row["imgs_per_sec"] = e.get("imgs_per_sec", "")
@@ -194,6 +197,7 @@ def main(argv=None):
     cols = ["run", "model", "implementation", "dataset", "epochs", "epochs_done", "status",
             "weights_selection", "eval_status", "imgsz", "best_epoch", "best_map5095_epoch",
             "map50_val", "map5095_val", "map50_test", "map5095_test",
+            "macro_f1_test", "miou_test",
             "params_m", "latency_ms", "imgs_per_sec", "git_commit", "run_dir"]
     with open(csv_path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")

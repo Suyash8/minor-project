@@ -46,6 +46,7 @@ from src.data.augment import AugmentConfig
 from src.data.dataset import AerialOBBDataset
 from src.metrics.detection_map import compute_map_metrics
 from src.models import get_model
+from src.models.base import safe_atan2_vec
 from src.training.dataset import UnifiedOBBDataset, obb_collate_fn, _worker_init
 from src.training.decode import decode_detr, to_metric_format
 from src.training.engine_common import (
@@ -93,7 +94,7 @@ def extract_detr_predictions(
         # ARS-DETR, RiO-DETR, RHINO
         boxes_norm = outputs["boxes_norm"] if "boxes_norm" in outputs else outputs["box_norm"]
         ang_vec = outputs["angle_vec"]
-        angle_rad = torch.atan2(ang_vec[..., 0:1], ang_vec[..., 1:2])
+        angle_rad = safe_atan2_vec(ang_vec)
         return cls_logits, boxes_norm, angle_rad
 
     elif "box_deltas" in outputs:
@@ -576,12 +577,13 @@ def train_detr_model(
                             and c_idx == len(chunks) - 1)):
                     if amp.scaler is not None:
                         amp.scaler.unscale_(optimizer)
-                        torch.nn.utils.clip_grad_norm_(net.parameters(), max_norm=5.0)
+                        torch.nn.utils.clip_grad_norm_(net.parameters(), max_norm=0.5)
                         amp.scaler.step(optimizer)
                         amp.scaler.update()
                     else:
-                        torch.nn.utils.clip_grad_norm_(net.parameters(), max_norm=5.0)
-                        optimizer.step()
+                        grad_norm = torch.nn.utils.clip_grad_norm_(net.parameters(), max_norm=0.5)
+                        if torch.isfinite(grad_norm):
+                            optimizer.step()
                     optimizer.zero_grad(set_to_none=True)
                     if ema_tracker is not None:
                         ema_tracker.update(net)

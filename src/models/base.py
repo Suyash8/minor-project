@@ -54,6 +54,21 @@ def normalize_state_dict_keys(state: Dict[str, Any]) -> Dict[str, Any]:
     return cleaned
 
 
+def safe_atan2_vec(ang_vec: "torch.Tensor", eps: float = 1e-6) -> "torch.Tensor":
+    """Numerically stable atan2(sin, cos) in FP32 with non-zero norm guard.
+
+    Prevents 0/0 NaN gradients under FP16 AMP when ang_vec passes near (0, 0).
+    """
+    v = ang_vec.float()
+    sin_v = v[..., 0:1]
+    cos_v = v[..., 1:2]
+    norm = torch.sqrt((sin_v * sin_v + cos_v * cos_v).clamp_min(eps * eps))
+    # Bias tiny near-zero vectors gently toward (0, 1) so atan2 gradient stays finite.
+    cos_safe = torch.where(norm <= eps * 1.5, torch.ones_like(cos_v), cos_v / norm)
+    sin_safe = torch.where(norm <= eps * 1.5, torch.zeros_like(sin_v), sin_v / norm)
+    return torch.atan2(sin_safe, cos_safe)
+
+
 def build_2d_sincos_pos_embed(
     h: int,
     w: int,

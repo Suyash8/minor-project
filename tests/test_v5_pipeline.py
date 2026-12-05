@@ -302,6 +302,54 @@ class TestV5StandardizedPipeline(unittest.TestCase):
             self.assertIn("Detailed metrics per (run, dataset)", (runs_dir / "cross_eval.md").read_text(encoding="utf-8"))
             self.assertTrue((runs_dir / "cross_eval.json").is_file())
 
+    def test_std_windowed_attention_and_detr_numerical_stability(self) -> None:
+        import torch
+        from src.models import get_model
+        from src.models.base import safe_atan2_vec
+        from src.training.detr_loss import DETROBBLoss
+        from src.training.train_detr import extract_detr_predictions
+
+        # 1. safe_atan2_vec must produce finite forward & backward even at exact (0, 0)
+        z = torch.zeros((2, 4, 2), dtype=torch.float32, requires_grad=True)
+        ang = safe_atan2_vec(z)
+        self.assertTrue(torch.isfinite(ang).all())
+        ang.sum().backward()
+        self.assertTrue(torch.isfinite(z.grad).all())
+
+        # 2. STD windowed attention handles arbitrary & large feature maps cleanly (no O((HW)^2) blowup)
+        std_det = get_model("std", device="cpu", num_classes=8)
+        std_det.load()
+        std_det.net.eval()
+        with torch.no_grad():
+            for h, w in ((136, 152), (256, 256)):
+                preds, (fh, fw) = std_det.net(torch.randn(1, 3, h, w))
+                self.assertEqual((fh, fw), (h // 8, w // 8))
+                self.assertEqual(preds["cls_logits"].shape, (1, fh * fw, 8))
+                self.assertTrue(torch.isfinite(preds["cls_logits"]).all())
+
+        # 3. All 5 DETR models: finite forward + loss + backward + small initial box prior (< 0.25)
+        crit = DETROBBLoss(num_classes=8)
+        targets = [{
+            "labels": torch.tensor([0, 2], dtype=torch.long),
+            "boxes": torch.tensor([[32.0, 40.0, 12.0, 8.0, 15.0], [90.0, 80.0, 14.0, 10.0, 45.0]], dtype=torch.float32),
+        }]
+        for name in ("ao2-detr", "ars-detr", "oriented-former", "rhino", "rio-detr"):
+            det = get_model(name, device="cpu", num_classes=8)
+            det.load()
+            det.net.train()
+            x = torch.randn(1, 3, 128, 128)
+            out = det.net(x)
+            logits, boxes, angles = extract_detr_predictions(out, name)
+            self.assertTrue(torch.isfinite(logits).all(), f"{name}: non-finite logits")
+            self.assertTrue(torch.isfinite(boxes).all(), f"{name}: non-finite boxes")
+            self.assertTrue(torch.isfinite(angles).all(), f"{name}: non-finite angles")
+            self.assertLess(float(boxes[..., 2:4].mean()), 0.25, f"{name}: initial box w/h too large")
+            loss_dict = crit(logits, boxes, angles, targets, img_size=128, aux_outputs=out.get("aux_outputs"), model_name=name)
+            loss_dict["total_loss"].backward()
+            for p_name, p in det.net.named_parameters():
+                if p.grad is not None:
+                    self.assertTrue(torch.isfinite(p.grad).all(), f"{name}: non-finite grad in {p_name}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

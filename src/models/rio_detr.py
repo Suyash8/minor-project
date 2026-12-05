@@ -25,7 +25,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.models.base import BaseOBBDetector, build_2d_sincos_pos_embed
+from src.models.base import BaseOBBDetector, build_2d_sincos_pos_embed, safe_atan2_vec
 
 
 class RotationRectifiedOrthogonalAttention(nn.Module):
@@ -42,13 +42,16 @@ class RotationRectifiedOrthogonalAttention(nn.Module):
         self.norm = nn.LayerNorm(embed_dim)
 
     def forward(self, queries: torch.Tensor, feat_2d: torch.Tensor, angles: torch.Tensor) -> torch.Tensor:
-        # Orthogonal 1D spatial sequences: H-axis tokens (B, H, C) and W-axis tokens (B, W, C)
+        # Pre-LN prevents FP16 attention logit overflow on high-res feature maps.
+        q_norm = self.norm(queries)
         axis_h = feat_2d.mean(dim=3).transpose(1, 2)  # (B, H, C)
         axis_w = feat_2d.mean(dim=2).transpose(1, 2)  # (B, W, C)
-        out_h, _ = self.attn_h(queries, axis_h, axis_h)
-        out_w, _ = self.attn_w(queries, axis_w, axis_w)
-        fused = out_h * torch.cos(angles) + out_w * torch.sin(angles)
-        return self.norm(queries + self.out_proj(fused))
+        out_h, _ = self.attn_h(q_norm, axis_h, axis_h, need_weights=False)
+        out_w, _ = self.attn_w(q_norm, axis_w, axis_w, need_weights=False)
+        cos_a = torch.cos(angles).to(out_h.dtype)
+        sin_a = torch.sin(angles).to(out_w.dtype)
+        fused = out_h * cos_a + out_w * sin_a
+        return queries + self.out_proj(fused)
 
 
 class RioDETRNet(nn.Module):
@@ -83,7 +86,12 @@ class RioDETRNet(nn.Module):
             nn.ReLU(),
             nn.Linear(embed_dim, 4), # cx, cy, w, h
         )
+        nn.init.zeros_(self.box_head[-1].bias)
+        with torch.no_grad():
+            self.box_head[-1].bias[2:4].fill_(-2.5)
         self.angle_head = nn.Linear(embed_dim, 2) # sin, cos
+        with torch.no_grad():
+            self.angle_head.bias.copy_(torch.tensor([0.0, 1.0]))
 
     def forward(self, x: torch.Tensor) -> Dict[str, torch.Tensor]:
         B = x.shape[0]
@@ -93,11 +101,11 @@ class RioDETRNet(nn.Module):
         memory = feats_pos.flatten(2).transpose(1, 2) # (B, N, embed_dim)
 
         queries = self.query_embed.weight.unsqueeze(0).repeat(B, 1, 1) # (B, Q, embed_dim)
-        q_sp, _ = self.spatial_attn(queries, memory, memory)
-        queries = self.spatial_norm(queries + q_sp)
+        q_sp, _ = self.spatial_attn(self.spatial_norm(queries), memory, memory, need_weights=False)
+        queries = queries + q_sp
 
         init_angles = self.angle_head(queries)
-        angle_rad = torch.atan2(init_angles[..., 0:1], init_angles[..., 1:2])
+        angle_rad = safe_atan2_vec(init_angles)
 
         aux = {"cls_logits": self.cls_head(queries), "box_norm": self.box_head(queries).sigmoid(), "angle_vec": init_angles}
         refined = self.rroa(queries, feats_pos, angle_rad)

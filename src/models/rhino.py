@@ -41,7 +41,8 @@ class DynamicDenoisingLayer(nn.Module):
 
     def forward(self, queries: torch.Tensor) -> torch.Tensor:
         if self.training:
-            noise = torch.randn_like(queries) * self.noise_scale
+            scale = self.noise_scale.clamp(0.0, 0.5)
+            noise = torch.randn_like(queries) * scale
             queries = queries + noise
         return self.proj(queries)
 
@@ -69,7 +70,13 @@ class RHINONet(nn.Module):
         self.denoising = DynamicDenoisingLayer(embed_dim=embed_dim)
 
         self.decoder_layers = nn.ModuleList([
-            nn.TransformerDecoderLayer(d_model=embed_dim, nhead=4, dim_feedforward=embed_dim * 2, batch_first=True)
+            nn.TransformerDecoderLayer(
+                d_model=embed_dim,
+                nhead=4,
+                dim_feedforward=embed_dim * 2,
+                batch_first=True,
+                norm_first=True,
+            )
             for _ in range(3)
         ])
 
@@ -81,7 +88,14 @@ class RHINONet(nn.Module):
             nn.ReLU(),
             nn.Linear(embed_dim, 4), # cx, cy, w, h
         )
+        nn.init.zeros_(self.box_head[-1].bias)
+        with torch.no_grad():
+            # Prior small aerial box size: sigmoid(-2.5) ~ 0.075 normalized (~75px at 1024)
+            self.box_head[-1].bias[2:4].fill_(-2.5)
         self.angle_head = nn.Linear(embed_dim, 2) # sin, cos
+        with torch.no_grad():
+            # Unit-norm initial (sin=0, cos=1) avoids atan2(0, 0) gradient blowup
+            self.angle_head.bias.copy_(torch.tensor([0.0, 1.0]))
 
     def forward(self, x: torch.Tensor) -> Dict[str, torch.Tensor]:
         B = x.shape[0]

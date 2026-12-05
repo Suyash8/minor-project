@@ -40,6 +40,10 @@ class OrientedProposalGenerator(nn.Module):
     def __init__(self, embed_dim: int = 192):
         super().__init__()
         self.proj = nn.Conv2d(embed_dim, 5, kernel_size=1)  # raw (cx, cy, w, h, angle) logits
+        nn.init.zeros_(self.proj.bias)
+        with torch.no_grad():
+            # Prior small aerial box size (with -2.5 shift in sigmoid -> ~0.03 normalized)
+            self.proj.bias[2:4].fill_(-1.0)
         self.score = nn.Conv2d(embed_dim, 1, kernel_size=1)
 
     def forward(self, feat: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:

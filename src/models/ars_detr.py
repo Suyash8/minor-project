@@ -25,7 +25,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.models.base import BaseOBBDetector, build_2d_sincos_pos_embed
+from src.models.base import BaseOBBDetector, build_2d_sincos_pos_embed, safe_atan2_vec
 
 
 class RotatedDeformableAttention(nn.Module):
@@ -147,7 +147,12 @@ class ARSDETRNet(nn.Module):
             nn.ReLU(),
             nn.Linear(embed_dim, 4), # normalized cx, cy, w, h
         )
+        nn.init.zeros_(self.box_head[-1].bias)
+        with torch.no_grad():
+            self.box_head[-1].bias[2:4].fill_(-2.5)
         self.angle_head = nn.Linear(embed_dim, 2) # sin, cos
+        with torch.no_grad():
+            self.angle_head.bias.copy_(torch.tensor([0.0, 1.0]))
 
     def forward(self, x: torch.Tensor) -> Dict[str, torch.Tensor]:
         B = x.shape[0]
@@ -158,14 +163,14 @@ class ARSDETRNet(nn.Module):
         queries = self.query_embed.weight.unsqueeze(0).repeat(B, 1, 1) # (B, Q, C)
         ref_boxes = self.box_head(queries).sigmoid()
         init_ang = self.angle_head(queries)
-        angles = torch.atan2(init_ang[..., 0:1], init_ang[..., 1:2])
+        angles = safe_atan2_vec(init_ang)
 
         aux_outputs = []
         for layer in self.decoder:
             queries = layer(queries, feats_pos, ref_boxes, angles)
             ref_boxes = self.box_head(queries).sigmoid()
             dang = self.angle_head(queries)
-            angles = torch.atan2(dang[..., 0:1], dang[..., 1:2])
+            angles = safe_atan2_vec(dang)
             aux_outputs.append({"cls_logits": self.class_head(queries), "boxes_norm": ref_boxes, "angle_vec": dang})
 
         return {

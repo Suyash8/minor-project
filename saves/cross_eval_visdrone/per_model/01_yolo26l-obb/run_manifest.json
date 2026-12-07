@@ -1,0 +1,26 @@
+{
+  "model": "yolo26l-obb",
+  "dataset": "visdrone",
+  "git_commit": "48330ec",
+  "pipeline_version": "4.2.0",
+  "resolved_tuning": {
+    "epochs": 20,
+    "lr": 0.01,
+    "batch_size": -1,
+    "img_size": 1280,
+    "patience": 20
+  },
+  "status": "done",
+  "test_mode": false,
+  "data_root": "/content/data",
+  "updated": "2026-11-15T03:47:36.788390+00:00",
+  "created": "2026-11-15T03:14:18.521568+00:00",
+  "final_metrics": {
+    "best_map50": 0.6854953466346944,
+    "best_val_loss": null,
+    "epochs_trained": 20,
+    "oom_events": 0,
+    "wall_time_s": 1998.3,
+    "mirror_errors": []
+  }
+}

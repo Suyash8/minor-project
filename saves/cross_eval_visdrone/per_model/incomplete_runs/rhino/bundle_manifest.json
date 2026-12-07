@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "selection_metric": "mAP50",
+  "best_epoch": 3,
+  "best_map50": 0.0004409736328782506,
+  "best_val_loss": 13.41809415564966,
+  "is_ema": true,
+  "updated": "2026-12-05T23:15:39.059887+00:00",
+  "last": {
+    "filename": "last.pt",
+    "epoch": 5,
+    "checkpoint_size": 27043915,
+    "sha256": "8a033514f97397ca0f8bcc39f41635b9f9c36f399937619d5e278e9d23e2cd40"
+  },
+  "best": {
+    "filename": "best.pt",
+    "epoch": 3,
+    "checkpoint_size": 6756382,
+    "sha256": "5d2854ebf578c4a505d2765dbcddaa91f0fb396de26f51a0e1ce66998dabeef8"
+  }
+}

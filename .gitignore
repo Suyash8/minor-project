@@ -22,6 +22,16 @@ credentials.json
 !assets/*.zip
 *.pt
 *.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.engine
+*.bin
+*.zip.part
+*.tar
+*.tar.gz
+*.tgz
+/runs_yolo/
 
 # Temporary & single-use scratch files (root level only)
 /scratch/

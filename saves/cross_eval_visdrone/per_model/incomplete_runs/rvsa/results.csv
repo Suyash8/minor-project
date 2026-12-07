@@ -1,0 +1,2 @@
+epoch,lr,train_loss,train_cls,train_box,train_ang,val_loss,metrics/mAP50(B),metrics/mAP50-95(B),imgs_per_sec,gpu_mem_gb,time,data_wait_s
+1,0.001491,4.1379,0.0115,0.5918,1.0939,3.729,,,3.7,15.46,1933.99,0.88

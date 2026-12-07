@@ -1,0 +1,151 @@
+{
+  "segments": [
+    {
+      "segment_index": 0,
+      "started_at": "2026-11-25T17:40:17.967382+00:00",
+      "git_commit": "11936d3",
+      "git_dirty": false,
+      "dirty_patch_sha256": null,
+      "pipeline_version": "4.2.0",
+      "implementation": "local-compact-prototype",
+      "resolved_tuning": {
+        "epochs": 20,
+        "lr": 0.002,
+        "weight_decay": 0.05,
+        "batch_size": 8,
+        "img_size": 1024,
+        "patience": 12
+      },
+      "dataset_train_fingerprint": "2d3e0ae9ef8b7b2571c52f9fb24b57938992742bf55c2d964510fae2d9cc688b",
+      "resume_from_last_sha256": null,
+      "ema": true,
+      "compile": false,
+      "seed": 42,
+      "status": "running"
+    },
+    {
+      "segment_index": 1,
+      "started_at": "2026-11-25T19:56:43.771488+00:00",
+      "git_commit": "11936d3",
+      "git_dirty": false,
+      "dirty_patch_sha256": null,
+      "pipeline_version": "4.2.0",
+      "implementation": "local-compact-prototype",
+      "resolved_tuning": {
+        "epochs": 20,
+        "lr": 0.002,
+        "weight_decay": 0.05,
+        "batch_size": 8,
+        "img_size": 1024,
+        "patience": 12
+      },
+      "dataset_train_fingerprint": "2d3e0ae9ef8b7b2571c52f9fb24b57938992742bf55c2d964510fae2d9cc688b",
+      "resume_from_last_sha256": "470ad4d1f3733b01c0ae32b719e094dae3453221d780b1ae97c0f98ef234bb87",
+      "ema": true,
+      "compile": false,
+      "seed": 42,
+      "status": "done",
+      "ended_at": "2026-11-26T02:34:06.515305+00:00",
+      "end_epoch": 20,
+      "best_epoch": 20
+    }
+  ],
+  "model": "lsknet",
+  "dataset": "visdrone",
+  "implementation": "local-compact-prototype",
+  "git_commit": "11936d3",
+  "git_dirty": false,
+  "dirty_patch_sha256": null,
+  "pipeline_version": "4.2.0",
+  "resolved_tuning": {
+    "epochs": 20,
+    "lr": 0.002,
+    "weight_decay": 0.05,
+    "batch_size": 8,
+    "img_size": 1024,
+    "patience": 12
+  },
+  "status": "done",
+  "test_mode": false,
+  "data_root": "/content/data",
+  "updated": "2026-11-26T02:34:06.515305+00:00",
+  "created": "2026-11-25T17:40:17.967382+00:00",
+  "final_metrics": {
+    "best_map50": 0.05149311762980121,
+    "best_val_loss": 1.4868362759288989,
+    "best_epoch": 20,
+    "epochs_trained": 20,
+    "oom_events": 0,
+    "wall_time_s": 23842.4,
+    "mirror_errors": []
+  },
+  "recovered_checkpoint_epoch": 20,
+  "class_schema": {
+    "version": 1,
+    "dataset": "visdrone",
+    "source_names": [
+      "pedestrian",
+      "bicycle",
+      "car",
+      "van",
+      "truck",
+      "bus",
+      "tricycle",
+      "motorcyclist"
+    ],
+    "source_ids": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "head_to_canonical": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "canonical_to_head": {
+      "0": 0,
+      "1": 1,
+      "2": 2,
+      "3": 3,
+      "4": 4,
+      "5": 5,
+      "6": 6,
+      "7": 7
+    },
+    "class_names": [
+      "pedestrian",
+      "bicycle",
+      "car",
+      "van",
+      "truck",
+      "bus",
+      "tricycle",
+      "motorcyclist"
+    ],
+    "head_class_names": [
+      "pedestrian",
+      "bicycle",
+      "car",
+      "van",
+      "truck",
+      "bus",
+      "tricycle",
+      "motorcyclist"
+    ],
+    "num_classes": 8,
+    "selected_from": "train",
+    "train_fingerprint": "263b0f465d501a0557a08345501fe2d2c1a00960699b7a102ababcc2291eedcf",
+    "source_root": "/content/data"
+  }
+}

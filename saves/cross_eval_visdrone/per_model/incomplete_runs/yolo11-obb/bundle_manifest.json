@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "selection_metric": "mAP50",
+  "best_epoch": null,
+  "best_map50": -1.0,
+  "best_val_loss": Infinity,
+  "is_ema": true,
+  "updated": "2026-12-05T22:07:32.750744+00:00",
+  "last": {
+    "filename": "last.pt",
+    "epoch": 1,
+    "checkpoint_size": 4350203,
+    "sha256": "907ee9b2973c21440f65171ab3e573af437e36458f6922ff5d1bcbbff6b236f4"
+  }
+}

@@ -1,0 +1,13 @@
+rank,run,model,epochs_logged,has_best_pt,eval_visdrone_test,eval_codrone_test,eval_dota_test,status
+1,visdrone_yolo26l-obb,yolo26l-obb,20,True,True,True,True,cross_eval_complete
+2,visdrone_yolo11l-obb,yolo11l-obb,20,True,True,True,True,cross_eval_complete
+3,visdrone_custom-obb,custom-obb,20,True,True,True,True,cross_eval_complete
+4,visdrone_lsknet,lsknet,20,True,True,True,True,cross_eval_complete
+5,visdrone_oriented-former,oriented-former,20,True,True,True,True,cross_eval_complete
+6,visdrone_ao2-detr,ao2-detr,20,True,True,True,True,cross_eval_complete
+,visdrone_std,std,10,True,False,False,False,training_incomplete_not_cross_eval
+,visdrone_ars-detr,ars-detr,5,True,False,False,False,training_incomplete_not_cross_eval
+,visdrone_rhino,rhino,5,False,False,False,False,training_incomplete_not_cross_eval
+,visdrone_rio-detr,rio-detr,1,True,True,False,False,visdrone_eval_only
+,visdrone_rvsa,rvsa,1,True,False,False,False,training_incomplete_not_cross_eval
+,visdrone_yolo11-obb,yolo11-obb,1,False,False,False,False,training_incomplete_not_cross_eval
